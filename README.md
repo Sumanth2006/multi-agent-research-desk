@@ -78,8 +78,8 @@ MISTRAL_API_KEY=your_mistral_key_here
 
 ```bash
 # 1. Clone the repo
-git clone https://github.com/<your-username>/<your-repo-name>.git
-cd <your-repo-name>
+git clone https://github.com/Sumanth2006/multi-agent-research-desk.git
+cd multi-agent-research-desk
 
 # 2. Create and activate a virtual environment
 python -m venv .venv
