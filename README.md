@@ -124,6 +124,3 @@ Open the Streamlit app, type a topic (or click one of the live "hot topics" pull
 
 Contributions are welcome! Please open an issue to discuss significant changes before submitting a PR. For small fixes, feel free to open a PR directly.
 
-## License
-
-This project is licensed under the MIT License — see the `LICENSE` file for details.
