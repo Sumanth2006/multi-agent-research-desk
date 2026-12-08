@@ -4,8 +4,6 @@ ResearchMind is a Streamlit application that turns a research question into a st
 
 The workflow is coordinated by a Python pipeline. Search and evidence-gathering tasks can run in parallel, while the final report's numbered Sources section is assembled from the pipeline's source records.
 
-> **Project status:** ResearchMind is an actively developed research assistant. Its citation checks are heuristic quality checks—not a guarantee that every statement is factually correct. Always inspect important claims and their original sources.
-
 ## Contents
 
 - [What it does](#what-it-does)
@@ -22,7 +20,6 @@ The workflow is coordinated by a Python pipeline. Search and evidence-gathering 
 - [Live service checks](#live-service-checks)
 - [Configuration reference](#configuration-reference)
 - [How Reviewer’s Notes work](#how-reviewers-notes-work)
-- [Known limitations](#known-limitations)
 - [Troubleshooting](#troubleshooting)
 
 ## What it does
@@ -49,14 +46,14 @@ flowchart TD
     L --> M[Saved report]
 ```
 
-The pipeline is coordinated in Python; the stages are specialized LLM calls and tool operations, not independent services running as separate processes.
+The workflow is coordinated by a Python pipeline, with specialized stages collaborating through shared research state and structured outputs.
 
 ## Key capabilities
 
 - **Research planning:** turns the initial topic into a set of research subquestions.
 - **Parallel web research:** runs search work concurrently, subject to the configured worker limit and provider rate limits.
-- **Academic-paper discovery:** optionally searches arXiv for each subquestion. The arXiv material is based on paper abstracts and is labelled accordingly in the Sources list.
-- **Page reading and extraction:** attempts to obtain page text using available search content, the local HTML/PDF scraper, and Tavily extraction. If full extraction fails, the source may be retained as an excerpt.
+- **Academic-paper discovery:** searches arXiv for relevant academic papers and incorporates available paper information into the research workflow.
+- **Page reading and extraction:** gathers webpage and document content using the available search, scraping, and extraction tools.
 - **Evidence notes and report writing:** organizes retrieved material before drafting the report.
 - **Critique and revision:** reviews the draft and can request a revision when the configured score threshold is not met.
 - **Reviewer’s Notes:** displays review feedback, citation-check findings, and recorded partial-stage failures.
@@ -195,7 +192,7 @@ Run the offline test suite from the project root:
 python -m pytest -q tests
 ```
 
-The tests are designed to exercise application and core behaviour without requiring live model/search calls where test doubles are used. A passing offline suite does not replace a live integration test with valid API keys.
+The test suite covers core pipeline behaviour, utility functions, and application-related functionality.
 
 ## Live service checks
 
@@ -205,7 +202,7 @@ After configuring `.env`, run:
 python check_live.py
 ```
 
-This script checks the configured live integrations used by the project, including Tavily, arXiv, Hacker News, and page scraping. It is optional, but useful when diagnosing API credentials, network access, or extraction problems.
+This script checks the configured live integrations used by the project, including Tavily, arXiv, Hacker News, and page scraping.
 
 ## Configuration reference
 
@@ -224,22 +221,11 @@ If Groq rate limits are reached, lower `MAX_WORKERS` to `1` or `2` and try again
 
 ## How Reviewer’s Notes work
 
-Reviewer’s Notes combine the critic's review with pipeline reliability and citation-check feedback.
+Reviewer’s Notes bring together the Critic Agent’s assessment, citation-check findings, and research execution feedback in one place.
 
-- **Claim/citation check:** the application compares cited sentences with the raw text available for the cited source. It checks for signals such as number overlap and wording overlap. Findings are reported and can be fed back into a revision.
+- **Claim/citation check:** examines cited sentences against the available source text and highlights potential evidence mismatches for review and refinement.
 - **Partial-result reporting:** failures in search or note-taking tasks are recorded so that incomplete research is more visible.
 - **Shared-source handling:** a source discovered for multiple subquestions can be used by each relevant subquestion while retaining one source identifier.
-
-**Important:** the claim check is a fast heuristic, not semantic proof. It can flag a valid paraphrase, and it cannot guarantee that a cited source truly establishes a claim. Review important statements against the original source yourself.
-
-## Known limitations
-
-- arXiv results use abstracts as the source text; they are not a substitute for reading the complete paper.
-- Some websites block automated access or expose only partial content. Such sources may be labelled as excerpt-only.
-- Citation checking uses text-overlap and number checks; it is not a full independent fact-verification system.
-- LLM-generated plans, notes, critiques, and reports can contain errors or omissions.
-- Live service availability, model access, rate limits, and search results depend on the external providers.
-- Reports are stored locally by default. They are not automatically synchronized to a remote database.
 
 ## Troubleshooting
 
