@@ -1,48 +1,24 @@
 import streamlit as st
 import time
 import re
-import urllib.request
-import xml.etree.ElementTree as ET
-from agents import build_reader_agent, build_search_agent, writer_chain, critic_chain
+from agents import check_scope
+from pipeline import DEPTHS, new_state, run_step
+from tools import save_run, list_runs, run_time, delete_run, markdown_to_pdf, live_topics, TOPIC_SOURCES
 
 # ── Page config ──────────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="ResearchMind · Field Notes",
     page_icon="🗂️",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
-# ── Live "hot topics" — pulled for free from arXiv's public API, no key needed ─
-FALLBACK_TOPICS = ["LLM agents 2025", "CRISPR gene editing", "Fusion energy progress"]
+# ── Live topics - fetched from the internet, nothing is hardcoded ────────────
+# an error is never cached, so a failed fetch is retried on the next rerun after the button is used
+@st.cache_data(ttl=900, show_spinner=False)
+def get_live_topics(source: str, n: int = 5):
+    return live_topics(source, n)
 
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def fetch_hot_topics(n: int = 3):
-    """Pull the most recently submitted arXiv paper titles as live 'hot topics'.
-    Free, public, no API key. Cached for an hour so reruns don't re-hit the API.
-    Falls back to a static list if the request fails for any reason (offline, etc).
-    """
-    url = (
-        "http://export.arxiv.org/api/query?"
-        "search_query=cat:cs.AI+OR+cat:cs.CL+OR+cat:cs.LG+OR+cat:q-bio.GN&"
-        "sortBy=submittedDate&sortOrder=descending&max_results=25"
-    )
-    try:
-        with urllib.request.urlopen(url, timeout=6) as resp:
-            data = resp.read()
-        root = ET.fromstring(data)
-        ns = {"atom": "http://www.w3.org/2005/Atom"}
-        titles = []
-        for entry in root.findall("atom:entry", ns):
-            title_el = entry.find("atom:title", ns)
-            if title_el is not None and title_el.text:
-                title = " ".join(title_el.text.split())  # collapse newlines/whitespace
-                if title and title not in titles:
-                    titles.append(title)
-        return titles[:n] if titles else FALLBACK_TOPICS
-    except Exception:
-        return FALLBACK_TOPICS
 
 def normalize_latex(text: str) -> str:
     """Fix LLM-generated LaTeX so Streamlit's markdown/KaTeX renders it correctly.
@@ -66,10 +42,11 @@ def normalize_latex(text: str) -> str:
 
 # ── Pipeline definition ────────────────────────────────────────────────────────
 STEPS = [
-    {"key": "search", "num": "01", "title": "Search Agent", "desc": "Gathers recent web information", "tag": "SRC"},
-    {"key": "reader", "num": "02", "title": "Reader Agent", "desc": "Scrapes & extracts deep content", "tag": "DIG"},
-    {"key": "writer", "num": "03", "title": "Writer Chain", "desc": "Drafts the full research report", "tag": "DFT"},
-    {"key": "critic", "num": "04", "title": "Critic Chain", "desc": "Reviews & scores the report", "tag": "REV"},
+    {"key": "plan",   "num": "01", "title": "Planner",        "desc": "Breaks the topic into focused sub-questions", "tag": "PLN"},
+    {"key": "search", "num": "02", "title": "Search & Read",  "desc": "Parallel search, then scrapes the best pages", "tag": "SRC"},
+    {"key": "notes",  "num": "03", "title": "Note-Taker",     "desc": "Extracts cited facts from every source", "tag": "NTS"},
+    {"key": "writer", "num": "04", "title": "Writer",         "desc": "Drafts the report from the cited evidence only", "tag": "DFT"},
+    {"key": "critic", "num": "05", "title": "Critic",         "desc": "Scores the draft, fills gaps, revises if needed", "tag": "REV"},
 ]
 STEP_KEYS = [s["key"] for s in STEPS]
 
@@ -97,7 +74,33 @@ html, body, [class*="css"] { font-family: 'Inter', sans-serif; color: var(--ink)
     background-color: var(--paper);
 }
 
-#MainMenu, footer, header { visibility: hidden; }
+#MainMenu, footer { visibility: hidden; }
+/* Only hide the deploy button and the menu. The header / toolbar must stay, the sidebar open-close arrow lives there. */
+header, [data-testid="stHeader"] { background: transparent !important; }
+[data-testid="stDecoration"], [data-testid="stMainMenu"], [data-testid="stAppDeployButton"],
+.stAppDeployButton, [data-testid="stToolbarActions"] { display: none !important; }
+/* sidebar arrows: always visible (Streamlit only shows the collapse arrow while the mouse is over the sidebar) and dark */
+[data-testid="stSidebarCollapseButton"], [data-testid="stSidebarCollapseButton"] button,
+[data-testid="stSidebarCollapsedControl"], [data-testid="stExpandSidebarButton"] {
+    visibility: visible !important; opacity: 1 !important;
+}
+[data-testid="stSidebarCollapseButton"] *, [data-testid="stExpandSidebarButton"] *,
+[data-testid="stSidebarCollapsedControl"] * { color: var(--ink) !important; fill: var(--ink) !important; opacity: 1 !important; }
+
+/* ── Sidebar / case archive ── every text in it is dark, also when the browser is in dark mode ── */
+[data-testid="stSidebar"] { background: var(--paper-deep) !important; border-right: 1px solid var(--rule); }
+[data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3,
+[data-testid="stSidebar"] p, [data-testid="stSidebar"] label, [data-testid="stSidebar"] small,
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"],
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] * { color: var(--ink) !important; opacity: 1 !important; }
+[data-testid="stSidebar"] h3 { font-family: 'Fraunces', serif; margin-bottom: 0.2rem; }
+[data-testid="stSidebar"] .stButton > button { text-align: left; justify-content: flex-start; font-size: 0.82rem; }
+.archive-meta { font-family: 'JetBrains Mono', monospace; font-size: 0.68rem; color: var(--ink-soft) !important; margin: -0.4rem 0 0.7rem 0.2rem; }
+
+/* button text takes the color of the button (Streamlit paints it with the page text color, dark on dark teal in dark mode) */
+.stButton > button p, .stFormSubmitButton > button p, [data-testid="stSidebar"] button p, [data-testid="stSidebar"] button span { color: inherit !important; }
+/* captions in the main page */
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * { color: var(--ink-soft) !important; opacity: 1 !important; }
 .block-container { padding: 2.2rem 3rem 4rem; max-width: 1180px; }
 
 /* ── Masthead ── */
@@ -469,6 +472,8 @@ def step_card(step, state):
 defaults = {
     "results": {}, "running": False, "done": False, "error": None,
     "topic": "", "start_time": None, "elapsed": None,
+    "state": None, "meta": {}, "clarify_q": None, "clarified": False,
+    "topics_seen": {},
 }
 for k, v in defaults.items():
     if k not in st.session_state:
@@ -477,19 +482,25 @@ for k, v in defaults.items():
 
 def reset_pipeline():
     st.session_state.results = {}
+    st.session_state.state = None
+    st.session_state.meta = {}
     st.session_state.running = False
     st.session_state.done = False
     st.session_state.error = None
     st.session_state.start_time = None
     st.session_state.elapsed = None
+    st.session_state.clarify_q = None
+    st.session_state.clarified = False
 
 
 def start_pipeline(topic_value: str):
+    reset_pipeline()
     st.session_state.topic = topic_value
-    st.session_state.results = {}
+    depth = st.session_state.get("depth_input", "standard")
+    use_arxiv = st.session_state.get("arxiv_input", True)
+    st.session_state.state = new_state(topic_value, depth, "", use_arxiv)
+    st.session_state.results = st.session_state.state["ui"]
     st.session_state.running = True
-    st.session_state.done = False
-    st.session_state.error = None
     st.session_state.start_time = time.time()
 
 
@@ -497,6 +508,48 @@ def pick_example(topic_value: str):
     # Runs before the page redraws, so it's safe to set the text box's value here.
     st.session_state.topic_input = topic_value
     start_pipeline(topic_value)
+
+
+def new_inquiry():
+    reset_pipeline()
+    st.session_state.topic_input = ""
+
+
+def open_saved(run: dict):
+    # show a finished report from the archive
+    reset_pipeline()
+    st.session_state.topic = run["topic"]
+    st.session_state.topic_input = run["topic"]
+    st.session_state.results = run.get("ui") or {"writer": run.get("report", "")}
+    st.session_state.meta = {"usage": run.get("usage"), "model": run.get("model", "")}
+    st.session_state.elapsed = run.get("elapsed")
+    st.session_state.done = True
+
+
+def delete_saved(path):
+    delete_run(path)
+
+
+# ── Sidebar: case archive (always drawn first) ────────────────────────────────
+with st.sidebar:
+    st.markdown("### Case archive")
+    st.button("＋  New inquiry", key="new_inquiry", use_container_width=True, type="primary",
+              on_click=new_inquiry, disabled=st.session_state.running)
+
+    runs = list_runs(30)
+    if not runs:
+        st.caption("No saved reports yet. Every finished report is saved and listed here.")
+    for path, run in runs:
+        score = run.get("critique", {}).get("score")
+        score_txt = f"{score:.1f}/10" if isinstance(score, (int, float)) else "–"
+        label = run["topic"] if len(run["topic"]) <= 34 else run["topic"][:32].rstrip() + "…"
+        c_open, c_del = st.columns([5, 1])
+        c_open.button(label, key=f"open_{path.stem}", use_container_width=True,
+                      disabled=st.session_state.running, on_click=open_saved, args=(run,), help=run["topic"])
+        c_del.button("✕", key=f"del_{path.stem}", help="Delete this report",
+                     disabled=st.session_state.running, on_click=delete_saved, args=(path,))
+        st.markdown(f'<div class="archive-meta">{run_time(path)} · {run.get("depth", "")} · score {score_txt}</div>',
+                    unsafe_allow_html=True)
 
 
 # ── Masthead ──────────────────────────────────────────────────────────────────
@@ -508,8 +561,8 @@ st.markdown("""
     </div>
     <h1>Research<em>Mind</em></h1>
     <p class="masthead-sub">
-        Four specialist agents work the same case file — searching, digging through
-        sources, drafting findings, and reviewing the final report before it's filed.
+        A planner, parallel researchers, a note-taker, a writer and a critic work the same
+        case file — every claim in the final report is tied to a numbered source.
     </p>
 </div>
 """, unsafe_allow_html=True)
@@ -522,53 +575,91 @@ with col_input:
     with st.form("research_form", clear_on_submit=False):
         topic = st.text_input(
             "Subject of inquiry",
-            placeholder="e.g. Quantum computing breakthroughs in 2025",
+            placeholder="Type any subject you want researched",
             key="topic_input",
         )
+        st.radio(
+            "Research depth",
+            list(DEPTHS),
+            index=1,
+            horizontal=True,
+            key="depth_input",
+            format_func=lambda d: {"quick": "Quick · ~1 min", "standard": "Standard · ~2 min", "deep": "Deep · ~4 min"}[d],
+        )
+        st.checkbox("Also search arXiv for research papers", value=True, key="arxiv_input")
         submitted = st.form_submit_button(
             "Open the Case",
             use_container_width=True,
             disabled=st.session_state.running,
         )
 
-    hot_topics = fetch_hot_topics(3)
-    st.markdown('<span class="chip-label">HOT TOPICS — LIVE FROM ARXIV →</span>', unsafe_allow_html=True)
-    chip_cols = st.columns(len(hot_topics))
-    for i, topic_full in enumerate(hot_topics):
-        label = topic_full if len(topic_full) <= 46 else topic_full[:44].rstrip() + "…"
-        with chip_cols[i]:
-            st.button(
-                label, key=f"chip_{i}", type="secondary",
-                disabled=st.session_state.running,
-                on_click=pick_example, args=(topic_full,),
-                help=topic_full if label != topic_full else None,
-            )
+    # live topics: fresh from the internet every 15 minutes, or on demand with the refresh button
+    st.markdown('<span class="chip-label">TRENDING RIGHT NOW — LIVE →</span>', unsafe_allow_html=True)
+    c_src, c_ref = st.columns([6, 1])
+    source = c_src.radio("Topic source", TOPIC_SOURCES, horizontal=True, key="topic_source", label_visibility="collapsed")
+    if c_ref.button("↻", key="refresh_topics", help="Fetch fresh topics", disabled=st.session_state.running):
+        get_live_topics.clear()
+
+    live, why = [], ""
+    if st.session_state.running:
+        live = st.session_state.topics_seen.get(source, [])        # do not hit the network in the middle of a run
+    else:
+        try:
+            with st.spinner("Loading live topics…"):
+                live = get_live_topics(source, 5)
+            st.session_state.topics_seen[source] = live
+        except Exception as e:
+            why = f"{type(e).__name__}: {str(e)[:90]}"
+    if why:
+        st.caption(f"Could not load live topics from {source} ({why}). Press ↻ to retry or pick another source.")
+
+    for i, topic_full in enumerate(live):
+        label = topic_full if len(topic_full) <= 78 else topic_full[:76].rstrip() + "…"
+        st.button(label, key=f"chip_{i}", type="secondary", use_container_width=True,
+                  disabled=st.session_state.running, on_click=pick_example, args=(topic_full,),
+                  help=topic_full if label != topic_full else None)
 
     if st.session_state.done and not st.session_state.running:
         st.write("")
         if st.button("↺  Close file & start a new inquiry", type="secondary"):
-            reset_pipeline()
+            new_inquiry()
             st.rerun()
 
+
+SPINNERS = {
+    "plan": "Planner is splitting the case into questions…",
+    "search": "Search agents are working the leads in parallel…",
+    "notes": "Note-Taker is pulling cited facts from the sources…",
+    "writer": "Writer is drafting the report…",
+    "critic": "Critic is reviewing the file (may send it back for a rewrite)…",
+}
+
+
+def render_case_log(slot):
+    with slot.container():
+        st.markdown('<div class="section-heading">Case Log</div>', unsafe_allow_html=True)
+
+        if st.session_state.running:
+            n_done = len([k for k in STEP_KEYS if k in st.session_state.results])
+            st.progress(n_done / len(STEP_KEYS))
+
+        first_missing = next((s for s in STEP_KEYS if s not in st.session_state.results), None)
+        for step in STEPS:
+            key = step["key"]
+            if key in st.session_state.results:
+                state = "done"
+            elif st.session_state.error:
+                state = "error" if key == first_missing else "waiting"
+            elif st.session_state.running and key == first_missing:
+                state = "running"
+            else:
+                state = "waiting"
+            step_card(step, state)
+
+
 with col_pipeline:
-    st.markdown('<div class="section-heading">Case Log</div>', unsafe_allow_html=True)
-
-    if st.session_state.running:
-        n_done = len([k for k in STEP_KEYS if k in st.session_state.results])
-        st.progress(n_done / len(STEP_KEYS))
-
-    first_missing = next((s for s in STEP_KEYS if s not in st.session_state.results), None)
-    for step in STEPS:
-        key = step["key"]
-        if key in st.session_state.results:
-            state = "done"
-        elif st.session_state.error:
-            state = "error" if key == first_missing else "waiting"
-        elif st.session_state.running and key == first_missing:
-            state = "running"
-        else:
-            state = "waiting"
-        step_card(step, state)
+    log_slot = st.empty()
+render_case_log(log_slot)
 
 
 # ── Kick off pipeline ──────────────────────────────────────────────────────────
@@ -579,59 +670,53 @@ if submitted:
         start_pipeline(topic.strip())
         st.rerun()
 
-# ── Execute exactly ONE pending step per rerun, then rerun again ───────────────
+# ── Clarifying question (only when the intake check says the topic is ambiguous) ─
+if st.session_state.clarify_q and not st.session_state.running and not st.session_state.error:
+    with st.container(border=True):
+        st.markdown('<div class="panel-label navy">One quick question before we start</div>', unsafe_allow_html=True)
+        st.markdown(st.session_state.clarify_q)
+        answer = st.text_input("Your answer (optional)", key="clarify_answer")
+        c1, c2 = st.columns(2)
+        go = c1.button("Continue with my answer", type="primary", use_container_width=True)
+        skip = c2.button("Skip & research as-is", use_container_width=True)
+        if go or skip:
+            st.session_state.state["context"] = answer.strip() if go else ""
+            st.session_state.clarify_q = None
+            st.session_state.running = True
+            st.rerun()
+
+# ── Run ONE pending step per rerun, then rerun again (the case log updates after every step) ──
 if st.session_state.running and not st.session_state.error:
     results = st.session_state.results
     topic_val = st.session_state.topic
     next_step = next((s for s in STEP_KEYS if s not in results), None)
 
     try:
-        if next_step == "search":
-            with st.spinner("Search Agent is working the leads…"):
-                search_agent = build_search_agent()
-                sr = search_agent.invoke({
-                    "messages": [("user", f"Find recent, reliable and detailed information about: {topic_val}")]
-                })
-                results["search"] = sr["messages"][-1].content
+        if not st.session_state.clarified:
+            st.session_state.clarified = True
+            with st.spinner("Checking the scope of your question…"):
+                question = check_scope(topic_val)
+            if question:
+                st.session_state.clarify_q = question
+                st.session_state.running = False
+                st.rerun()
 
-        elif next_step == "reader":
-            with st.spinner("Reader Agent is digging through sources…"):
-                reader_agent = build_reader_agent()
-                rr = reader_agent.invoke({
-                    "messages": [("user",
-                        f"Based on the following search results about '{topic_val}', "
-                        f"pick the most relevant URL and scrape it for deeper content.\n\n"
-                        f"Search Results:\n{results['search'][:800]}"
-                    )]
-                })
-                results["reader"] = rr["messages"][-1].content
+        if next_step:
+            with st.spinner(SPINNERS[next_step]):
+                run_step(next_step, st.session_state.state)
 
-        elif next_step == "writer":
-            with st.spinner("Writer Chain is drafting the report…"):
-                research_combined = (
-                    f"SEARCH RESULTS:\n{results['search']}\n\n"
-                    f"DETAILED SCRAPED CONTENT:\n{results['reader']}"
-                )
-                results["writer"] = writer_chain.invoke({
-                    "topic": topic_val,
-                    "research": research_combined
-                })
-
-        elif next_step == "critic":
-            with st.spinner("Critic Chain is reviewing the file…"):
-                results["critic"] = critic_chain.invoke({"report": results["writer"]})
-
-        st.session_state.results = results
-
-        if next_step == "critic":
+        if next_step == "critic" or next_step is None:
+            final = st.session_state.state
+            st.session_state.meta = {"usage": final["usage"], "model": final["model"]}
+            st.session_state.elapsed = final["elapsed"]
+            save_run(final)
             st.session_state.running = False
             st.session_state.done = True
-            st.session_state.elapsed = round(time.time() - st.session_state.start_time, 1)
 
         st.rerun()
 
     except Exception as e:
-        st.session_state.error = f"{next_step} step failed: {e}"
+        st.session_state.error = f"{next_step or 'pipeline'} step failed: {type(e).__name__}: {e}"
         st.session_state.running = False
         st.rerun()
 
@@ -650,6 +735,14 @@ if st.session_state.error:
 
 
 # ── Results display ───────────────────────────────────────────────────────────
+@st.cache_data(show_spinner=False)
+def make_pdf(md_text: str):
+    try:
+        return markdown_to_pdf(md_text)
+    except Exception:
+        return None
+
+
 r = st.session_state.results
 
 if r and not st.session_state.error:
@@ -660,38 +753,43 @@ if r and not st.session_state.error:
         if st.session_state.elapsed:
             st.markdown(f'<div class="elapsed-tag">Closed in {st.session_state.elapsed}s</div>', unsafe_allow_html=True)
 
-    raw_tabs = [k for k in ("search", "reader") if k in r]
+    raw_tabs = [(k, label) for k, label in (("plan", "Plan"), ("search", "Sources"), ("notes", "Evidence notes")) if k in r]
     if raw_tabs:
-        with st.expander("Evidence log — raw agent outputs", expanded=False):
-            tabs = st.tabs([t.capitalize() + " Agent" for t in raw_tabs])
-            for tab, key in zip(tabs, raw_tabs):
+        with st.expander("Evidence log — plan, sources and extracted facts", expanded=False):
+            tabs = st.tabs([label for _, label in raw_tabs])
+            for tab, (key, _) in zip(tabs, raw_tabs):
                 with tab:
-                    st.markdown(
-                        f'<div class="result-panel"><div class="result-content">{r[key]}</div></div>',
-                        unsafe_allow_html=True,
-                    )
+                    st.markdown(r[key])
 
     if "writer" in r:
         with st.container(border=True, key="report_container"):
             st.markdown('<div class="panel-label navy">Final Report</div>', unsafe_allow_html=True)
             st.markdown(normalize_latex(r["writer"]))
 
-        st.download_button(
-            label="Download report (.md)",
-            data=r["writer"],
-            file_name=f"research_report_{int(time.time())}.md",
-            mime="text/markdown",
-        )
+        # the draft is shown first, downloads appear once the critic has finished
+        if "critic" in r:
+            d1, d2, _ = st.columns([1, 1, 3])
+            stamp = int(time.time())
+            d1.download_button("Download (.md)", data=r["writer"], file_name=f"research_report_{stamp}.md",
+                               mime="text/markdown", use_container_width=True)
+            pdf = make_pdf(r["writer"])
+            if pdf:
+                d2.download_button("Download (.pdf)", data=pdf, file_name=f"research_report_{stamp}.pdf",
+                                   mime="application/pdf", use_container_width=True)
 
     if "critic" in r:
         with st.container(border=True, key="feedback_container"):
             st.markdown('<div class="panel-label forest">Reviewer\'s Notes</div>', unsafe_allow_html=True)
             st.markdown(normalize_latex(r["critic"]))
 
+    u = st.session_state.meta.get("usage")
+    if u:
+        st.caption(f"{u['llm_calls']} LLM calls · {u['total_tokens']:,} tokens · model {st.session_state.meta.get('model', '')}")
+
 
 # ── Footer ────────────────────────────────────────────────────────────────────
 st.markdown("""
 <div class="notice">
-    ResearchMind — a case-file for every question. LangChain multi-agent pipeline · Streamlit
+    ResearchMind — a case-file for every question. Multi-agent research pipeline · Groq · Streamlit
 </div>
 """, unsafe_allow_html=True)

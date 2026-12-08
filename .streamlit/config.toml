@@ -1,0 +1,11 @@
+# the app is designed for a light page - this stops Streamlit from switching to dark text-on-light mismatches
+# when your browser / windows is in dark mode
+[theme]
+base = "light"
+primaryColor = "#1F6F63"
+backgroundColor = "#F5F6F1"
+secondaryBackgroundColor = "#EBEDE5"
+textColor = "#1B211D"
+
+[browser]
+gatherUsageStats = false

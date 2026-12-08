@@ -1,126 +1,55 @@
 # ResearchMind 🗂️
 
-**A four-agent research desk that searches, reads, writes, and critiques — so you get a sourced report instead of a raw search dump.**
+Multi-agent research desk: planner → parallel web + arXiv search → note taker → writer → critic.
+Every claim in the report is tied to a numbered source, and the Sources list is built by code, not by the model.
 
----
+## Files
+- `tools.py` – web search, scraping, arXiv search, live topics, citations, saving/loading reports, pdf export
+- `agents.py` – the llm chains (intake, planner, note taker, writer, critic)
+- `pipeline.py` – the steps and the depth presets (also runnable from the terminal)
+- `app.py` – Streamlit app
+- `check_live.py` – checks that Tavily, arXiv, Hacker News and the page scraper work on your machine
+- `.streamlit/config.toml` – light theme, so text is dark and readable even when your browser is in dark mode
+- `tests/` – offline tests (fake llm, fake search): `python -m pytest -q tests`
 
-## Overview
-
-ResearchMind is a multi-agent research pipeline built on LangChain and Mistral. Give it a topic, and four specialist agents work the case in sequence:
-
-1. **Search Agent** — finds recent, reliable sources on the web (via Tavily).
-2. **Reader Agent** — picks the most relevant result and scrapes it for deeper content.
-3. **Writer Chain** — drafts a structured report (Introduction, Key Findings, Conclusion, Sources).
-4. **Critic Chain** — reviews the report and returns a score, strengths, and areas to improve.
-
-The project ships two ways to run it: a plain CLI (`pipeline.py`) and a styled Streamlit web app (`app.py`) with live progress tracking, an "evidence log" of raw agent output, and LaTeX-safe markdown rendering.
-
-### Key Features
-- 🔎 **Live web search** via the Tavily API, returning titles, URLs, and snippets
-- 📄 **Deep-dive scraping** of the top result using BeautifulSoup
-- ✍️ **Structured report generation** with a fixed, easy-to-scan format
-- 🧐 **Automated critique** with a numeric score and concrete feedback
-- 🖥️ **Streamlit UI** with a step-by-step "case log," hot topics pulled live from arXiv, and a downloadable `.md` report
-- 🧮 LaTeX normalization so model-generated math renders correctly in Streamlit/KaTeX
-
----
-
-## Tech Stack
-
-| Layer | Tool |
-|---|---|
-| LLM | Mistral (`mistral-small-2603`) via `langchain-mistralai` |
-| Agent framework | LangChain (`create_agent`) |
-| Web search | Tavily API |
-| Scraping | Requests + BeautifulSoup4 |
-| UI | Streamlit |
-| Config | python-dotenv |
-
----
-
-## Project Architecture
-
-```
-MULTI-AGENT-RESEARCH/
-├── agents.py          # Agent + chain definitions (search, reader, writer, critic)
-├── tools.py           # web_search and scrape_url tool implementations
-├── pipeline.py        # CLI entry point — runs the full pipeline for a given topic
-├── app.py             # Streamlit UI wrapping the same pipeline
-├── requirements.txt   # Python dependencies
-├── .env               # API keys (keep this out of version control)
-└── README.md
-```
-
----
-
-## Prerequisites
-
-- Python 3.10+
-- A [Tavily API key](https://tavily.com) (for web search)
-- A [Mistral API key](https://mistral.ai) (for the LLM)
-
----
-
-## Environment Setup
-
-Create a `.env` file in the project root:
-
-```env
-TAVILY_API_KEY=your_tavily_key_here
-MISTRAL_API_KEY=your_mistral_key_here
-```
-
-> ⚠️ Never commit `.env` — make sure it stays out of version control.
-
----
-
-## Installation & Run
-
+## Setup
 ```bash
-# 1. Clone the repo
-git clone https://github.com/Sumanth2006/multi-agent-research-desk.git
-cd multi-agent-research-desk
-
-# 2. Create and activate a virtual environment
-python -m venv .venv
-source .venv/bin/activate      # Windows: .venv\Scripts\activate
-
-# 3. Install dependencies
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-
-# 4. Run the CLI pipeline
-python pipeline.py
-
-# 5. Or launch the Streamlit app
-streamlit run app.py
+cp .env.example .env                                   # add GROQ_API_KEY and TAVILY_API_KEY
+python check_live.py                                   # optional
 ```
 
----
-
-## Usage
-
-**CLI:**
+## Run
 ```bash
-python pipeline.py
-# → prompts: "Enter a research topic:"
+streamlit run app.py          # web app
+python pipeline.py            # terminal
 ```
 
-**Web UI:**
-Open the Streamlit app, type a topic (or click one of the live "hot topics" pulled from arXiv), and click **Open the Case**. The case log shows each agent's progress in real time; the final report and reviewer's notes appear below, with a one-click markdown download.
+## Sidebar / archive
+Every finished report is saved in `reports/` (next to the code) and listed in the sidebar:
+click one to open it, ✕ to delete it, "New inquiry" to start fresh.
 
----
+## arXiv
+Tick "Also search arXiv for research papers" (on by default). For every sub-question the top papers are added as sources
+(their abstract is the text; they are labelled "arXiv paper (abstract)" in the Sources list).
+arXiv allows one request every 3 seconds, so the app spaces its calls automatically.
 
-## Roadmap / Future Enhancements
+## Live topics
+The suggestions under the form are fetched live (cached 15 min, ↻ refreshes): Tavily news (AI & Tech / Science / Health / Business),
+newest arXiv papers, or Hacker News. If a source fails you see the error – nothing is hardcoded as a fallback.
 
-- [ ] Multi-source scraping instead of a single top URL
-- [ ] Configurable LLM provider (OpenAI/Anthropic/local models)
-- [ ] Persistent report history / export to PDF
-- [ ] Parallelized search + scrape for faster runs
-- [ ] Automated retries/backoff on flaky scrapes (via `tenacity`)
+## How a page is read (scraping)
+For the top pages of every search, in this order: 1) the text Tavily already read, 2) our own scraper (html **and pdf**, browser headers),
+3) Tavily extract (handles 403 / bot protection), 4) the search snippet. A site that fails never stops the run; it is just labelled "excerpt only".
 
----
+## "model gave broken json"
+Model answers are repaired locally (unescaped quotes, cut-off answers, trailing commas, text around the json) before the model is asked again.
+If a real failure still happens, the message shows the first characters of what the model sent. Use a bigger `FAST_MODEL` in `.env` if it keeps happening.
 
-## Contributing
-
-Contributions are welcome! Please open an issue to discuss significant changes before submitting a PR. For small fixes, feel free to open a PR directly.
-
+## Reliability checks (what the Reviewer's Notes now tell you)
+- **Claim check** – every cited sentence is compared with the raw text of the source it cites: numbers must appear in that source,
+  and the wording must overlap with it. Claims that fail are listed as "Citation check: ..." and fed back to the writer on a revision.
+  It is a fast heuristic (no extra LLM call): it can flag a correct paraphrase, but it will not delete anything from your report.
+- **Partial results** – if a search or note-taking job fails, the failure is listed instead of silently shrinking the evidence.
+- **Shared sources** – a page found by several sub-questions keeps one id but is now used as evidence for all of them.
